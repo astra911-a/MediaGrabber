@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MediaGrabber Web Helper
 // @namespace    https://github.com/benmessaoudmohamedelghazali/MediaGrabber
-// @version      1.5.5
+// @version      1.6.0
 // @description  Makes MediaGrabber Web grab videos locally in YOUR browser — extraction runs on your own connection with proper PO tokens (no bot-checks, no waiting, no server). From Media Hub.
 // @author       Media Hub
 // @license      MIT
@@ -103,6 +103,53 @@ ${lw(b.n,b.sp,b.sig)}`;let T=await nt.shim.eval(y,b);if(typeof T!="object"||T===
     var uw = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
     function mgLog(msg) { try { if (uw.__MG_DEBUG__) console.info('[MG helper] ' + msg); } catch (e) {} }
     function mgUrl(u) { try { var x = new URL(u); return x.hostname + x.pathname.slice(0, 70); } catch (e) { return String(u).slice(0, 90); } }
+    function mgVideoId(url) {
+      try {
+        var u = new URL(url);
+        var v = u.searchParams.get('v');
+        if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) return v;
+        var m = u.pathname.match(/\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})/) || (u.hostname === 'youtu.be' ? u.pathname.match(/^\/([A-Za-z0-9_-]{11})/) : null);
+        return m ? m[1] : null;
+      } catch (e) { return null; }
+    }
+    function grabHlsInner(url) {
+      // The VISIONOS InnerTube client is the one that exposes an HLS
+      // manifest (hlsManifestUrl). Its segments download without the
+      // ~1.5 MiB metering cap that throttles direct googlevideo file
+      // URLs, so the frontend uses them as the download transport.
+      var vid = mgVideoId(url);
+      if (!vid) return Promise.resolve(null);
+      var KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
+      function attempt(visitorData) {
+        var ctx = { client: { clientName: 'VISIONOS', clientVersion: '1.02', deviceMake: 'Apple', deviceModel: 'RealityDevice17,1', osName: 'visionOS', osVersion: '26.5.23O471', hl: 'en', gl: 'US' } };
+        if (visitorData) ctx.client.visitorData = visitorData;
+        var headers = { 'content-type': 'application/json', 'x-goog-api-key': KEY };
+        if (visitorData) headers['x-goog-visitor-id'] = visitorData;
+        return gmFetch('https://www.youtube.com/youtubei/v1/player?key=' + KEY + '&prettyPrint=false', {
+          method: 'POST', headers: headers,
+          body: JSON.stringify({ context: ctx, videoId: vid, playbackContext: { contentPlaybackContext: { vis: 0 } }, racyCheckOk: true, contentCheckOk: true })
+        }).then(function (resp) { return resp.json(); }).then(function (j) {
+          return (j && j.streamingData && j.streamingData.hlsManifestUrl) || null;
+        });
+      }
+      return attempt(null).then(function (h) {
+        if (h) return h;
+        return gmFetch('https://www.youtube.com/').then(function (r) { return r.text(); }).then(function (html) {
+          var m = html.match(/"visitorData":"([^"]+)"/);
+          var vd = m ? JSON.parse('"' + m[1] + '"') : null;
+          return vd ? attempt(vd) : null;
+        }).catch(function () { return null; });
+      }).catch(function (e) { mgLog('grabHls failed: ' + ((e && e.message) || e)); return null; });
+    }
+    function withHls(p, url) {
+      var hp = grabHlsInner(url).catch(function () { return null; });
+      return Promise.resolve(p).then(function (res) {
+        return hp.then(function (h) {
+          try { if (res && h && !res.hlsManifestUrl) res.hlsManifestUrl = h; } catch (e) {}
+          return res;
+        });
+      });
+    }
     function gmFetch(input, init) {
       init = init || {};
       var url = typeof input === 'string' ? input : input.url;
@@ -138,10 +185,36 @@ ${lw(b.n,b.sp,b.sig)}`;let T=await nt.shim.eval(y,b);if(typeof T!="object"||T===
     }
     uw.MediaGrabberLocal = {
       grab: function (url) {
-        return window.MediaGrabberLocalCore.grabLocal(url, { fetchFn: gmFetch, win: uw });
+        return withHls(window.MediaGrabberLocalCore.grabLocal(url, { fetchFn: gmFetch, win: uw }), url);
       },
       grabRaw: function (url) {
-        return window.MediaGrabberLocalCore.grabLocal(url, { fetchFn: gmFetch, win: uw, fastRaw: true });
+        return withHls(window.MediaGrabberLocalCore.grabLocal(url, { fetchFn: gmFetch, win: uw, fastRaw: true }), url);
+      },
+      grabHls: function (url) {
+        return grabHlsInner(url).then(function (h) { return { hlsManifestUrl: h }; });
+      },
+      fetchText: function (url) {
+        return new Promise(function (resolve, reject) {
+          GM_xmlhttpRequest({
+            method: 'GET', url: url, timeout: 30000,
+            onload: function (r) { if (r.status >= 200 && r.status < 300) resolve(r.responseText || ''); else reject(new Error('http ' + r.status)); },
+            onerror: function () { reject(new Error('Text fetch failed.')); },
+            ontimeout: function () { reject(new Error('Text fetch timed out.')); }
+          });
+        });
+      },
+      fetchSegment: function (url) {
+        return new Promise(function (resolve, reject) {
+          GM_xmlhttpRequest({
+            method: 'GET', url: url, responseType: 'arraybuffer', timeout: 60000,
+            onload: function (r) {
+              if (r.status >= 200 && r.status < 300) resolve(new Uint8Array(r.response || new ArrayBuffer(0)));
+              else reject(new Error('http ' + r.status));
+            },
+            onerror: function () { reject(new Error('Segment download failed.')); },
+            ontimeout: function () { reject(new Error('Segment download timed out.')); }
+          });
+        });
       },
       fetchFull: function (url, size, onpct) {
         return new Promise(function (resolve, reject) {
