@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MediaGrabber Web Helper
 // @namespace    https://github.com/benmessaoudmohamedelghazali/MediaGrabber
-// @version      1.5.4
+// @version      1.5.5
 // @description  Makes MediaGrabber Web grab videos locally in YOUR browser — extraction runs on your own connection with proper PO tokens (no bot-checks, no waiting, no server). From Media Hub.
 // @author       Media Hub
 // @license      MIT
@@ -176,6 +176,63 @@ ${lw(b.n,b.sp,b.sig)}`;let T=await nt.shim.eval(y,b);if(typeof T!="object"||T===
               finish(reject, new Error('Download stalled (no data for 20 seconds).'));
             }
           }, 3000);
+        });
+      },
+      fetchPlain: function (url, size, onpct) {
+        return new Promise(function (resolve, reject) {
+          var _ft0 = Date.now();
+          mgLog('fetchPlain START (no Range) ' + mgUrl(url) + ' size=' + size);
+          var settled = false;
+          var loaded = 0;
+          var lastProgress = Date.now();
+          var watchdog = null;
+          function finish(fn, arg) {
+            if (settled) return;
+            settled = true;
+            if (watchdog) clearInterval(watchdog);
+            fn(arg);
+          }
+          var ctl = GM_xmlhttpRequest({
+            method: 'GET', url: url, responseType: 'arraybuffer', timeout: 600000,
+            onprogress: function (r) {
+              lastProgress = Date.now();
+              loaded = r.loaded || loaded;
+              try { if (onpct && r.lengthComputable && r.total) onpct(r.loaded / r.total); } catch (e) {}
+            },
+            onload: function (r) {
+              mgLog('fetchPlain -> ' + r.status + ' ' + ((r.response && r.response.byteLength) || 0) + 'B in ' + (Date.now() - _ft0) + 'ms');
+              if (r.status !== 200 && r.status !== 206) { finish(reject, new Error('http ' + r.status)); return; }
+              finish(resolve, { bytes: new Uint8Array(r.response || new ArrayBuffer(0)), status: r.status });
+            },
+            onerror: function () { mgLog('fetchPlain ERROR in ' + (Date.now() - _ft0) + 'ms'); finish(reject, new Error('Full download failed.')); },
+            ontimeout: function () { finish(reject, new Error('Full download timed out.')); },
+            onabort: function () { finish(reject, new Error('Download aborted at ' + loaded + ' bytes.')); }
+          });
+          watchdog = setInterval(function () {
+            if (settled) { clearInterval(watchdog); return; }
+            if (Date.now() - lastProgress > 10000) {
+              clearInterval(watchdog);
+              mgLog('fetchPlain STALLED at ' + loaded + 'B after ' + (Date.now() - _ft0) + 'ms, aborting');
+              try { ctl.abort(); } catch (e) {}
+              finish(reject, new Error('Download stalled at ' + loaded + ' bytes.'));
+            }
+          }, 2500);
+        });
+      },
+      probePlain: function (url, capBytes) {
+        return new Promise(function (resolve) {
+          var settled = false;
+          function done(obj) { if (settled) return; settled = true; resolve(obj); }
+          var ctl = GM_xmlhttpRequest({
+            method: 'GET', url: url, responseType: 'arraybuffer', timeout: 30000,
+            onprogress: function (r) {
+              if (r.loaded >= capBytes) { try { ctl.abort(); } catch (e) {} done({ status: 'aborted-at-cap', loaded: r.loaded }); }
+            },
+            onload: function (r) { done({ status: r.status, loaded: (r.response && r.response.byteLength) || 0 }); },
+            onerror: function () { done({ status: 'error', loaded: 0 }); },
+            ontimeout: function () { done({ status: 'timeout', loaded: 0 }); },
+            onabort: function () { done({ status: 'aborted', loaded: 0 }); }
+          });
         });
       },
       fetchRange: function (url, start, end) {
