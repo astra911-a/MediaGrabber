@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MediaGrabber Web Helper
 // @namespace    https://github.com/benmessaoudmohamedelghazali/MediaGrabber
-// @version      1.5.3
+// @version      1.5.4
 // @description  Makes MediaGrabber Web grab videos locally in YOUR browser — extraction runs on your own connection with proper PO tokens (no bot-checks, no waiting, no server). From Media Hub.
 // @author       Media Hub
 // @license      MIT
@@ -101,6 +101,8 @@ ${lw(b.n,b.sp,b.sig)}`;let T=await nt.shim.eval(y,b);if(typeof T!="object"||T===
 ;(function () {
   try {
     var uw = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
+    function mgLog(msg) { try { if (uw.__MG_DEBUG__) console.info('[MG helper] ' + msg); } catch (e) {} }
+    function mgUrl(u) { try { var x = new URL(u); return x.hostname + x.pathname.slice(0, 70); } catch (e) { return String(u).slice(0, 90); } }
     function gmFetch(input, init) {
       init = init || {};
       var url = typeof input === 'string' ? input : input.url;
@@ -111,6 +113,8 @@ ${lw(b.n,b.sp,b.sig)}`;let T=await nt.shim.eval(y,b);if(typeof T!="object"||T===
         if (src && typeof src.forEach === 'function') src.forEach(function (v, k) { headers[k] = v; });
         else for (var k2 in src) headers[k2] = src[k2];
       } catch (e) {}
+      var _gt0 = Date.now();
+      mgLog('GM ' + method + ' START ' + mgUrl(url));
       return new Promise(function (resolve, reject) {
         GM_xmlhttpRequest({
           method: method, url: url, headers: headers,
@@ -124,10 +128,11 @@ ${lw(b.n,b.sp,b.sig)}`;let T=await nt.shim.eval(y,b);if(typeof T!="object"||T===
                 if (i > 0) hdrs[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
               });
             } catch (e) {}
+            mgLog('GM ' + method + ' ' + mgUrl(url) + ' -> ' + r.status + ' in ' + (Date.now() - _gt0) + 'ms len=' + ((r.responseText && r.responseText.length) || 0));
             resolve(new Response(r.responseText, { status: r.status, headers: hdrs }));
           },
-          onerror: function (e) { reject(new Error('GM_xhr failed: ' + ((e && e.statusText) || 'network error'))); },
-          ontimeout: function () { reject(new Error('GM_xhr timeout')); }
+          onerror: function (e) { mgLog('GM ' + method + ' ' + mgUrl(url) + ' ERROR in ' + (Date.now() - _gt0) + 'ms ' + ((e && e.statusText) || '')); reject(new Error('GM_xhr failed: ' + ((e && e.statusText) || 'network error'))); },
+          ontimeout: function () { mgLog('GM ' + method + ' ' + mgUrl(url) + ' TIMEOUT after ' + (Date.now() - _gt0) + 'ms'); reject(new Error('GM_xhr timeout')); }
         });
       });
     }
@@ -140,6 +145,8 @@ ${lw(b.n,b.sp,b.sig)}`;let T=await nt.shim.eval(y,b);if(typeof T!="object"||T===
       },
       fetchFull: function (url, size, onpct) {
         return new Promise(function (resolve, reject) {
+          var _ft0 = Date.now();
+          mgLog('fetchFull START ' + mgUrl(url) + ' size=' + size);
           var settled = false;
           var lastProgress = Date.now();
           var watchdog = null;
@@ -156,7 +163,7 @@ ${lw(b.n,b.sp,b.sig)}`;let T=await nt.shim.eval(y,b);if(typeof T!="object"||T===
               lastProgress = Date.now();
               try { if (onpct && r.lengthComputable && r.total) onpct(r.loaded / r.total); } catch (e) {}
             },
-            onload: function (r) { if (r.status !== 200 && r.status !== 206) { finish(reject, new Error('http ' + r.status)); return; } finish(resolve, { bytes: new Uint8Array(r.response || new ArrayBuffer(0)), status: r.status }); },
+            onload: function (r) { mgLog('fetchFull ' + mgUrl(url) + ' -> ' + r.status + ' ' + ((r.response && r.response.byteLength) || 0) + 'B in ' + (Date.now() - _ft0) + 'ms'); if (r.status !== 200 && r.status !== 206) { finish(reject, new Error('http ' + r.status)); return; } finish(resolve, { bytes: new Uint8Array(r.response || new ArrayBuffer(0)), status: r.status }); },
             onerror: function () { finish(reject, new Error('Full download failed.')); },
             ontimeout: function () { finish(reject, new Error('Full download timed out.')); }
           });
@@ -165,6 +172,7 @@ ${lw(b.n,b.sp,b.sig)}`;let T=await nt.shim.eval(y,b);if(typeof T!="object"||T===
             if (Date.now() - lastProgress > 20000) {
               clearInterval(watchdog);
               try { ctl.abort(); } catch (e) {}
+              mgLog('fetchFull STALLED (no data 20s) at ' + (Date.now() - _ft0) + 'ms, aborting');
               finish(reject, new Error('Download stalled (no data for 20 seconds).'));
             }
           }, 3000);
@@ -172,10 +180,12 @@ ${lw(b.n,b.sp,b.sig)}`;let T=await nt.shim.eval(y,b);if(typeof T!="object"||T===
       },
       fetchRange: function (url, start, end) {
         return new Promise(function (resolve, reject) {
+          var _rt0 = Date.now();
           GM_xmlhttpRequest({
             method: 'GET', url: url, responseType: 'arraybuffer', timeout: 60000,
             headers: { 'Range': 'bytes=' + start + '-' + end },
             onload: function (r) {
+              mgLog('fetchRange ' + start + '-' + end + ' -> ' + r.status + ' ' + ((r.response && r.response.byteLength) || 0) + 'B in ' + (Date.now() - _rt0) + 'ms');
               if (r.status !== 200 && r.status !== 206) { reject(new Error('http ' + r.status)); return; }
               var total = null;
               try {
@@ -184,7 +194,7 @@ ${lw(b.n,b.sp,b.sig)}`;let T=await nt.shim.eval(y,b);if(typeof T!="object"||T===
               } catch (e) {}
               resolve({ bytes: new Uint8Array(r.response || new ArrayBuffer(0)), total: total });
             },
-            onerror: function () { reject(new Error('Binary download failed.')); },
+            onerror: function () { mgLog('fetchRange ' + start + '-' + end + ' ERROR in ' + (Date.now() - _rt0) + 'ms'); reject(new Error('Binary download failed.')); },
             ontimeout: function () { reject(new Error('Binary download timed out.')); }
           });
         });
